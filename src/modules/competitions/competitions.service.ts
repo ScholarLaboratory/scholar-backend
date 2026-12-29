@@ -16,7 +16,7 @@ export class CompetitionsService {
       },
       select: {
         id: true, title: true, status: true, questionCount: true,
-        durationSeconds: true, scheduledAt: true, startsAt: true,
+        division:true, durationSeconds: true, scheduledAt: true, startsAt: true,
         facilitator: { select: { fullName: true, username: true } },
         topic: { select: { name: true, subject: { select: { name: true } } } },
         _count: { select: { participants: true } },
@@ -33,7 +33,7 @@ export class CompetitionsService {
     }
     const [topic, count] = await Promise.all([
       this.prisma.topic.findUnique({ where: { id: dto.topicId }, select: { id: true } }),
-      this.prisma.question.count({ where: { topicId: dto.topicId, status: 'PUBLISHED' } }),
+      this.prisma.question.count({ where: { topicId: dto.topicId, difficulty:dto.difficulty ?? undefined,setId:dto.setId ?? undefined, status: 'PUBLISHED' } }),
     ]);
     if (!topic) throw new NotFoundException('Topic not found.');
     if (count < (dto.questionCount ?? 10)) throw new BadRequestException('Not enough published questions.');
@@ -42,7 +42,7 @@ export class CompetitionsService {
     }
     return this.prisma.competition.create({
       data: {
-        title: dto.title,
+        title: dto.title, division:dto.division ?? "OPEN", difficulty:dto.difficulty ?? undefined,setId:dto.setId,
         facilitatorId,
         topicId: dto.topicId,
         questionCount: dto.questionCount ?? 10,
@@ -64,7 +64,7 @@ export class CompetitionsService {
     if (competition.status === 'DRAFT' && competition.facilitatorId !== userId) {
       throw new ForbiddenException('This competition is not open yet.');
     }
-    return competition;
+    return {...competition,serverNow:new Date()};
   }
 
   async open(userId: string, id: string) {
@@ -80,14 +80,23 @@ export class CompetitionsService {
     return this.prisma.$transaction(async (tx) => {
       // Serialize registration with closing and starting this competition.
       await tx.$queryRaw`SELECT id FROM "Competition" WHERE id = ${id}::text FOR UPDATE`;
-      const competition = await tx.competition.findUnique({ where: { id }, select: { status: true } });
+      const competition = await tx.competition.findUnique({ where: { id }, select: { status: true,division:true } });
       if (!competition) throw new NotFoundException('Competition not found.');
       if (competition.status !== 'OPEN') throw new ConflictException('Registration is closed.');
       const participant = await tx.competitionParticipant.findUnique({
         where: { competitionId_userId: { competitionId: id, userId } },
       });
       if (participant) throw new ConflictException('Already registered.');
-      await tx.competitionParticipant.create({ data: { competitionId: id, userId } });
+      let team:string|null=null;
+      if (competition.division && competition.division!=='OPEN') {
+        const profile=await tx.user.findUniqueOrThrow({where:{id:userId},select:{school:true,level:true}});
+        const school=profile.school?.trim().toUpperCase();
+        const level=profile.level?.trim().toUpperCase();
+        if (!school || (competition.division==='CLASS' && !level))
+          throw new BadRequestException('Add your school and class in your profile before joining.');
+        team=competition.division==='CLASS' ? school+' · '+level : school;
+      }
+      await tx.competitionParticipant.create({ data: { competitionId: id, userId,team } });
       return { competitionId: id, userId, joined: true };
     });
   }
@@ -98,7 +107,7 @@ export class CompetitionsService {
       await tx.$queryRaw`SELECT id FROM "Competition" WHERE id = ${id}::text FOR UPDATE`;
       const competition = await tx.competition.findUnique({
         where: { id },
-        include: { participants: { select: { userId: true, quizSessionId: true } } },
+        include: { participants: { select: { userId: true, team:true, quizSessionId: true } } },
       });
       if (!competition) throw new NotFoundException('Competition not found.');
       if (competition.facilitatorId !== userId) throw new ForbiddenException('Only the facilitator can start.');
@@ -112,8 +121,10 @@ export class CompetitionsService {
         throw new BadRequestException('At least two participants are required.');
       }
 
+      if (competition.division && competition.division!=='OPEN' && new Set(competition.participants.map(p=>p.team)).size<2)
+        throw new BadRequestException('Two different teams are needed. Reopen registration to add teams.');
       const questions = await tx.question.findMany({
-        where: { topicId: competition.topicId, status: 'PUBLISHED' },
+        where: { topicId: competition.topicId, difficulty:competition.difficulty ?? undefined,setId:competition.setId ?? undefined, status: 'PUBLISHED' },
         select: { id: true },
       });
       if (questions.length < competition.questionCount) {
@@ -125,12 +136,6 @@ export class CompetitionsService {
         [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
       }
       const selected = shuffled.slice(0, competition.questionCount);
-      const locked = await tx.competition.updateMany({
-        where: { id, status: 'CLOSED', startsAt: null },
-        data: { startsAt: new Date(), endsAt: new Date(Date.now() + competition.durationSeconds * 1000) },
-      });
-      if (locked.count !== 1) throw new ConflictException('Competition already started.');
-
       for (const participant of competition.participants) {
         const quiz = await tx.quizSession.create({
           data: {
@@ -147,6 +152,13 @@ export class CompetitionsService {
           data: { quizSessionId: quiz.id },
         });
       }
+      const startsAt=new Date(Date.now()+5000);
+      const locked = await tx.competition.updateMany({
+        where: { id, status: 'CLOSED', startsAt: null },
+        data: { startsAt, endsAt: new Date(startsAt.getTime() + competition.durationSeconds * 1000) },
+      });
+      if (locked.count !== 1) throw new ConflictException('Competition already started.');
+
       const started = await tx.competition.findUniqueOrThrow({
         where: { id },
         select: { startsAt: true, endsAt: true },
@@ -196,27 +208,49 @@ export class CompetitionsService {
     await this.settleExpired(id);
     const event = await this.prisma.competition.findUniqueOrThrow({
       where: { id },
-      include: { participants: { select: {
-        user: { select: { id: true, username: true, fullName: true } },
+      include: { participants: {
+        orderBy: [{ joinedAt: 'asc' }, { userId: 'asc' }],
+        select: {
+        team:true, user: { select: { id: true, username: true } },
         quizSession: { select: { status: true, score: true, total: true, completedAt: true } },
       } } },
     });
     const expired = !!event.endsAt && event.endsAt.getTime() <= Date.now();
-    const allDone = !!event.startsAt && event.participants.length > 0 &&
-      event.participants.every((entry) => entry.quizSession?.status === 'COMPLETED');
-    if (!expired && !allDone) {
-      return { competitionId: id, status: event.startsAt ? 'IN_PROGRESS' : 'NOT_STARTED', rankings: [] };
+    const players = event.participants;
+    const finished = players.filter(p => p.quizSession?.status === 'COMPLETED').length;
+    const complete = expired || (!!event.startsAt && finished > 0 && finished === players.length);
+    // Alternate by join order so the same roster can be reconstructed after kickoff.
+    const grouped=event.division && event.division!=='OPEN';
+    const names=grouped ? [...new Set(players.map(p=>p.team!))] : players.length>=4 ? ['Comets','Orbits'] : [];
+    const teams = event.startsAt
+      ? names.map((name, side) => {
+          const members = players.filter((p, i) => grouped ? p.team===name : i % 2 === side);
+          const correct = members.reduce((sum, p) => sum + (p.quizSession?.score ?? 0), 0);
+          return {
+            name, size: members.length, mine: members.some(p => p.user.id === userId),
+            accuracy: complete ? correct / (members.length * event.questionCount) : null,
+          };
+        })
+      : [];
+    const progress = {
+      competitionId: id, finished, teams,
+      submitted: players.some(p => p.user.id === userId && p.quizSession?.status === 'COMPLETED'),
+    };
+    if (!complete) {
+      return { ...progress, status: event.startsAt ? 'IN_PROGRESS' : 'NOT_STARTED', rankings: [] };
     }
     const ranked = event.participants.map((entry) => ({
       user: entry.user, score: entry.quizSession?.score ?? 0,
       total: entry.quizSession?.total ?? event.questionCount,
       completedAt: entry.quizSession?.completedAt ?? null,
     })).sort((a, b) => b.score - a.score || a.user.id.localeCompare(b.user.id));
+    let rank = 0;
     return {
-      competitionId: id, status: 'COMPLETED',
-      rankings: ranked.map((entry) => ({
-        rank: ranked.filter((other) => other.score > entry.score).length + 1, ...entry,
-      })),
+      ...progress, status: 'COMPLETED',
+      rankings: ranked.map((entry, index) => {
+        if (ranked[index - 1]?.score !== entry.score) rank = index + 1;
+        return { rank, ...entry };
+      }),
       winnerIds: ranked.filter((entry) => entry.score === ranked[0]?.score).map((entry) => entry.user.id),
     };
   }
@@ -240,6 +274,9 @@ export class CompetitionsService {
     if (competition.facilitatorId !== userId) throw new ForbiddenException('Only the facilitator can close registration.');
     const updated = await this.prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT id FROM "Competition" WHERE id = ${id}::text FOR UPDATE`;
+      const event=await tx.competition.findUniqueOrThrow({where:{id},include:{participants:{select:{team:true}}}});
+      if(event.participants.length<2 || (event.division!=='OPEN' && new Set(event.participants.map(p=>p.team)).size<2))
+        throw new BadRequestException('Register at least two players and, for tournaments, two distinct teams before closing.');
       return tx.competition.updateMany({ where: { id, status: 'OPEN' }, data: { status: 'CLOSED' } });
     });
     if (updated.count !== 1) throw new ConflictException('Competition registration is not open.');

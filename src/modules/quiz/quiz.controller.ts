@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, ParseUUIDPipe, Post, Req, UseGuards } from '@nestjs/common';
+import { Query, Body, Controller, Get, Param, ParseUUIDPipe, Post, Req, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { StartQuizDto } from './dto/start-quiz.dto';
@@ -20,8 +20,8 @@ export class QuizController {
 
   @Get('leaderboard')
   @ApiOperation({ summary: 'Top students by earned quiz XP' })
-  leaderboard() {
-    return this.quizService.leaderboard();
+  leaderboard(@Query('period') period?: string) {
+    return this.quizService.leaderboard(20, period === 'week');
   }
 
   @Get('results/me')

@@ -125,7 +125,15 @@ describe('CompetitionsService', () => {
       .toBeLessThan(prisma.competition.findUnique.mock.invocationCallOrder[0]);
   });
 
+  it('keeps registration open until a second school joins', async () => {
+    prisma.competition.findUnique.mockResolvedValue({ facilitatorId: 'host' });
+    prisma.competition.findUniqueOrThrow.mockResolvedValue({division:'SCHOOL', participants:[{team:'North'},{team:'North'}]});
+    await expect(service.close('host','event')).rejects.toBeInstanceOf(BadRequestException);
+    expect(prisma.competition.updateMany).not.toHaveBeenCalled();
+  });
+
   it('locks the competition when closing registration', async () => {
+    prisma.competition.findUniqueOrThrow.mockResolvedValue({ division: 'OPEN', participants: [{}, {}] });
     prisma.competition.findUnique.mockResolvedValue({ facilitatorId: 'host' });
     prisma.competition.updateMany.mockResolvedValue({ count: 1 });
     await expect(service.close('host', 'competition')).resolves.toEqual({
@@ -137,5 +145,24 @@ describe('CompetitionsService', () => {
   it('rejects registration after the facilitator closes it', async () => {
     prisma.competition.findUnique.mockResolvedValue({ status: 'CLOSED' });
     await expect(service.join('student', 'competition')).rejects.toBeInstanceOf(ConflictException);
+  });
+
+  it('hides scores until the last submission and normalizes uneven teams', async () => {
+    prisma.competition.findUnique.mockResolvedValue({ status: 'CLOSED' });
+    const participants = [8, 9, 8, 9, 8].map((score, i) => ({
+      user: { id: String(i) },
+      quizSession: { status: i ? 'COMPLETED' : 'IN_PROGRESS', score, total: 10 },
+    }));
+    prisma.competition.findUniqueOrThrow.mockResolvedValue({
+      participants, startsAt: new Date(), endsAt: new Date(Date.now() + 100000), questionCount: 10,
+    });
+    expect(await service.leaderboard('1', 'event')).toMatchObject({
+      finished: 4, submitted: true, rankings: [],
+      teams: [{ accuracy: null, mine: false }, { accuracy: null, mine: true }],
+    });
+    participants[0].quizSession.status = 'COMPLETED';
+    expect((await service.leaderboard('1', 'event')).teams).toMatchObject([
+      { size: 3, accuracy: 0.8 }, { size: 2, accuracy: 0.9 },
+    ]);
   });
 });

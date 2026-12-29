@@ -191,11 +191,7 @@ async getFollowers(userId: string) {
       follower: {
         select: {
           id: true,
-          fullName: true,
           username: true,
-          bio: true,
-          school: true,
-          level: true,
         },
       },
     },
@@ -224,11 +220,7 @@ async getFollowing(userId: string) {
       following: {
         select: {
           id: true,
-          fullName: true,
           username: true,
-          bio: true,
-          school: true,
-          level: true,
         },
       },
     },

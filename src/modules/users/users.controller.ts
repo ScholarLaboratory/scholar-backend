@@ -117,6 +117,7 @@ async unfollowUser(
 }
 
 @Get(':id/followers')
+@UseGuards(JwtAuthGuard)
 @ApiOperation({
   summary: 'Get a student followers',
 })
@@ -134,6 +135,7 @@ async getFollowers(
 }
 
 @Get(':id/following')
+@UseGuards(JwtAuthGuard)
 @ApiOperation({
   summary: 'Get students this user follows',
 })

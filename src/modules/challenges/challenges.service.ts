@@ -20,7 +20,7 @@ export class ChallengesService {
     const [opponent, topic, publishedCount] = await Promise.all([
       this.prisma.user.findUnique({ where: { id: dto.opponentId }, select: { id: true } }),
       this.prisma.topic.findUnique({ where: { id: dto.topicId }, select: { id: true } }),
-      this.prisma.question.count({ where: { topicId: dto.topicId, status: 'PUBLISHED' } }),
+      this.prisma.question.count({ where: { topicId: dto.topicId, difficulty:dto.difficulty ?? undefined,setId:dto.setId ?? undefined, status: 'PUBLISHED' } }),
     ]);
     if (!opponent) throw new NotFoundException('Opponent not found.');
     if (!topic) throw new NotFoundException('Topic not found.');
@@ -29,7 +29,7 @@ export class ChallengesService {
       throw new BadRequestException('Not enough published questions for this challenge.');
     }
     return this.prisma.challenge.create({
-      data: { challengerId, opponentId: dto.opponentId, topicId: dto.topicId, questionCount, durationSeconds: dto.durationSeconds ?? 300 },
+      data: { difficulty:dto.difficulty ?? undefined,setId:dto.setId, challengerId, opponentId: dto.opponentId, topicId: dto.topicId, questionCount, durationSeconds: dto.durationSeconds ?? 300 },
       select: { id: true, challengerId: true, opponentId: true, topicId: true, questionCount: true, durationSeconds: true, status: true },
     });
   }
@@ -92,7 +92,7 @@ export class ChallengesService {
       if (locked.count !== 1) throw new ConflictException('Challenge already accepted.');
 
       const questions = await tx.question.findMany({
-        where: { topicId: challenge.topicId, status: 'PUBLISHED' },
+        where: { topicId: challenge.topicId, difficulty:challenge.difficulty ?? undefined,setId:challenge.setId ?? undefined, status: 'PUBLISHED' },
         select: { id: true },
         orderBy: { id: 'asc' },
       });
@@ -146,7 +146,7 @@ export class ChallengesService {
       }
       const latest = await tx.challenge.findUniqueOrThrow({ where: { id: challengeId } });
       if (latest.challengerReadyAt && latest.opponentReadyAt && !latest.startsAt) {
-        const startsAt = new Date();
+        const startsAt = new Date(Date.now()+5000);
         const endsAt = new Date(startsAt.getTime() + latest.durationSeconds * 1000);
         const updated = await tx.challenge.updateMany({
           where: { id: challengeId, startsAt: null, status: ChallengeStatus.ACTIVE },
@@ -253,6 +253,9 @@ export class ChallengesService {
       durationSeconds: challenge.durationSeconds,
       startsAt: challenge.startsAt,
       endsAt: challenge.endsAt,
+      serverNow: new Date(),
+      ready: Boolean(challenge.challengerId===userId ? challenge.challengerReadyAt : challenge.opponentReadyAt),
+      submitted: (challenge.challengerId===userId ? challenge.challengerQuiz : challenge.opponentQuiz)?.status==='COMPLETED',
       myQuizId: challenge.challengerId === userId ? challenge.challengerQuizId : challenge.opponentQuizId,
       ...(bothDone ? {
         challengerScore: challenge.challengerQuiz?.score,

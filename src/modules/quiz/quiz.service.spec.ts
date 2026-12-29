@@ -102,17 +102,17 @@ describe('QuizService', () => {
       { userId: 'u1', _sum: { xpEarned: 30, score: 3 }, _count: { id: 2 } },
     ]);
     prisma.user.findMany.mockResolvedValue([
-      { id: 'u1', username: 'learner', fullName: 'Test Learner', school: null },
+      { id: 'u1', username: 'learner' },
     ]);
     await expect(service.leaderboard()).resolves.toEqual([{
       rank: 1,
-      user: { id: 'u1', username: 'learner', fullName: 'Test Learner', school: null },
+      user: { id: 'u1', username: 'learner' },
       totalXp: 30,
       correctAnswers: 3,
       completedQuizzes: 2,
     }]);
     expect(prisma.user.findMany).toHaveBeenCalledWith(expect.objectContaining({
-      select: { id: true, username: true, fullName: true, school: true },
+      select: { id: true, username: true },
     }));
   });
 
@@ -153,5 +153,33 @@ describe('QuizService', () => {
     prisma.quizSession.updateMany.mockResolvedValueOnce({ count: 0 });
     await expect(service.complete('user', 'session'))
       .rejects.toBeInstanceOf(ConflictException);
+  });
+
+  it('starts the weekly board on Monday UTC and shares ranks', async () => {
+    jest.useFakeTimers().setSystemTime(new Date('2026-01-04T23:59:59Z'));
+    try {
+      prisma.quizSession.groupBy.mockResolvedValue([50, 50, 10].map((xpEarned, i) => ({
+        userId: String(i), _sum: { xpEarned }, _count: { id: 1 },
+      })));
+      prisma.user.findMany.mockResolvedValue([]);
+      expect((await service.leaderboard(20, true)).map(r => r.rank)).toEqual([1, 1, 3]);
+      expect(prisma.quizSession.groupBy.mock.calls[0][0].where.completedAt.gte)
+        .toEqual(new Date('2025-12-29T00:00:00Z'));
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('provides explanations only for completed practice sessions', async () => {
+    prisma.quizSession.findUnique.mockResolvedValue({
+      id: 's', userId: 'u', status: 'COMPLETED', answers: [],
+      questions: [{ question: { id: 'q' }, position: 0 }],
+    });
+    prisma.question.findMany.mockResolvedValue([{ id: 'q', explanation: 'Reason' }]);
+    prisma.competitionParticipant.findUnique.mockResolvedValueOnce({ competition: { endsAt: new Date() } });
+    expect((await service.getSession('u', 's')).review).toEqual([]);
+    prisma.challenge.findFirst.mockResolvedValueOnce({ endsAt: null });
+    expect((await service.getSession('u', 's')).review).toEqual([]);
+    expect((await service.getSession('u', 's')).review[0].explanation).toBe('Reason');
   });
 });

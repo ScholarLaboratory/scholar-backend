@@ -97,7 +97,7 @@ export class QuizService {
                 id: true,
                 questionText: true,
                 difficulty: true,
-                options: { select: { id: true, optionText: true } },
+                options: { orderBy:{id:"asc"}, select: { id: true, optionText: true } },
               },
             },
           },
@@ -113,15 +113,26 @@ export class QuizService {
     const [challengeWindow, competitionWindow] = await Promise.all([
       this.prisma.challenge.findFirst({
         where: { OR: [{ challengerQuizId: sessionId }, { opponentQuizId: sessionId }] },
-        select: { endsAt: true },
+        select: { id:true, endsAt: true },
       }),
       this.prisma.competitionParticipant.findUnique({
         where: { quizSessionId: sessionId },
-        select: { competition: { select: { endsAt: true } } },
+        select: { competitionId: true, competition: { select: { endsAt: true } } },
       }),
     ]);
+    const review = session.status === QuizSessionStatus.COMPLETED && !competitionWindow && !challengeWindow
+      ? await this.prisma.question.findMany({
+          where: { id: { in: session.questions.map(q => q.question.id) } },
+          select: { id: true, explanation: true, options: {
+            where: { isCorrect: true }, select: { optionText: true, id: true },
+          } },
+        })
+      : [];
     return {
       id: session.id,
+      serverNow:new Date(), challengeId:challengeWindow?.id,
+      competitionId: competitionWindow?.competitionId,
+      review,
       endsAt: challengeWindow?.endsAt ?? competitionWindow?.competition.endsAt ?? null,
       status: session.status,
       total: session.total,
@@ -263,10 +274,13 @@ export class QuizService {
   }
 
 
-  async leaderboard(limit = 20) {
+  async leaderboard(limit = 20, weekly = false) {
+    const monday = new Date();
+    monday.setUTCHours(0, 0, 0, 0);
+    monday.setUTCDate(monday.getUTCDate() - (monday.getUTCDay() + 6) % 7);
     const totals = await this.prisma.quizSession.groupBy({
       by: ['userId'],
-      where: { status: QuizSessionStatus.COMPLETED },
+      where: { status: QuizSessionStatus.COMPLETED, ...(weekly && { completedAt: { gte: monday } }) },
       _sum: { xpEarned: true, score: true },
       _count: { id: true },
       orderBy: [{ _sum: { xpEarned: 'desc' } }, { userId: 'asc' }],
@@ -274,16 +288,20 @@ export class QuizService {
     });
     const users = await this.prisma.user.findMany({
       where: { id: { in: totals.map((entry) => entry.userId) } },
-      select: { id: true, username: true, fullName: true, school: true },
+      select: { id: true, username: true },
     });
     const byId = new Map(users.map((user) => [user.id, user]));
-    return totals.map((entry, index) => ({
-      rank: index + 1,
-      user: byId.get(entry.userId) ?? { id: entry.userId },
-      totalXp: entry._sum.xpEarned ?? 0,
-      correctAnswers: entry._sum.score ?? 0,
-      completedQuizzes: entry._count.id,
-    }));
+    let rank = 0;
+    return totals.map((entry, index) => {
+      if (!index || totals[index - 1]._sum.xpEarned !== entry._sum.xpEarned) rank = index + 1;
+      return {
+        rank,
+        user: byId.get(entry.userId) ?? { id: entry.userId },
+        totalXp: entry._sum.xpEarned ?? 0,
+        correctAnswers: entry._sum.score ?? 0,
+        completedQuizzes: entry._count.id,
+      };
+    });
   }
 
   async myResults(userId: string) {
@@ -294,6 +312,7 @@ export class QuizService {
         score: true,
         total: true,
         xpEarned: true,
+        questions:{take:1,select:{question:{select:{topic:{select:{id:true,name:true}}}}}},
         completedAt: true,
       },
       orderBy: { completedAt: 'desc' },

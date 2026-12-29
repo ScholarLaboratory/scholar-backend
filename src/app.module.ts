@@ -1,3 +1,4 @@
+import { ClubController } from './modules/club/club.controller';
 import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 
@@ -10,6 +11,7 @@ import { ChallengesModule } from './modules/challenges/challenges.module';
 import { CompetitionsModule } from './modules/competitions/competitions.module';
 
 @Module({
+  controllers: [ClubController],
   imports: [
     ConfigModule.forRoot({
       isGlobal: true,

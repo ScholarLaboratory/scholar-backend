@@ -13,6 +13,8 @@ enum UserRole {
 }
 
 model User {
+  entries StudyEntry[]
+  votes StudyVote[]
   role UserRole @default(STUDENT)
   id       String @id @default(uuid())
   fullName String
@@ -54,6 +56,8 @@ model Follow {
 }
 
 model Question {
+  setId String?
+  @@index([setId])
   id           String @id @default(uuid())
   questionText String
 
@@ -147,6 +151,7 @@ model Subject {
 }
 
 model Topic {
+  entries StudyEntry[]
   id   String @id @default(uuid())
   name String
   slug String
@@ -226,6 +231,8 @@ enum ChallengeStatus {
 }
 
 model Challenge {
+  difficulty Difficulty?
+  setId String?
   id String @id @default(uuid())
   challengerId String
   opponentId String
@@ -261,6 +268,9 @@ enum CompetitionStatus {
 }
 
 model Competition {
+  difficulty Difficulty?
+  setId String?
+  division String @default("OPEN")
   id String @id @default(uuid())
   title String
   facilitatorId String
@@ -279,6 +289,7 @@ model Competition {
 }
 
 model CompetitionParticipant {
+  team String?
   competitionId String
   userId String
   joinedAt DateTime @default(now())
@@ -287,4 +298,28 @@ model CompetitionParticipant {
   competition Competition @relation(fields: [competitionId], references: [id], onDelete: Cascade)
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
   @@id([competitionId, userId])
+}
+
+model StudyEntry {
+  difficulty Difficulty @default(INTERMEDIATE)
+  id String @id @default(uuid())
+  authorId String
+  author User @relation(fields: [authorId], references: [id], onDelete: Cascade)
+  topicId String
+  topic Topic @relation(fields: [topicId], references: [id], onDelete: Cascade)
+  body String
+  cards Json
+  status String @default("PENDING")
+  createdAt DateTime @default(now())
+  votes StudyVote[]
+  @@index([status, createdAt])
+}
+
+model StudyVote {
+  entryId String
+  userId String
+  stars Int
+  entry StudyEntry @relation(fields: [entryId], references: [id], onDelete: Cascade)
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  @@id([entryId, userId])
 }
